@@ -21,11 +21,12 @@ Parametry: `--lr`, `--gamma`, `--buffer-capacity`, `--train-freq`, `--target-upd
 `--batch-size`, `--min-replay-size`, `--mode`, `--difficulty`, `--frame-skip`
 i `--sticky-action-probability`. Bez seedu losujemy go i zapisujemy w modelu.
 
-`--reward` wybiera jeden z trzech wariantów:
+`--reward` wybiera wariant nagrody:
 - `raw`: wyłącznie prawdziwe punkty za cegły; domyślny wariant.
 - `small-bounce`: dodatkowo 0,05 za odbicie i 0,01 za punkt, najwyżej 0,10 bonusu na wymianę.
 - `landing`: dodatkowo `0,1 × (gamma × Phi_następne − Phi_obecne)`; Phi mierzy ustawienie
   paletki pod przewidywanym miejscem opadania piłki, wykrywanym z obrazu.
+- `combo`: punkty gry + 0,05 za wykryte odbicie + `0,05 × (gamma × Phi_następne − Phi_obecne)`.
 
 Bonusy są eksperymentalną podpowiedzią treningową. Oceny zawsze podają prawdziwe
 punkty gry. CNN dostaje wyłącznie obrazy, bez współrzędnych i RAM gry.

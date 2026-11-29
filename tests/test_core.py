@@ -72,6 +72,29 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(info["learning_terminal"])
         self.assertEqual((reward, signals.phi, signals.history), (0,0,[]))
 
+    def test_combo_rewards_position_and_single_bounce(self):
+        native = Native()
+        frames = iter(((179, 0), (181, 0), (183, 0), (185, 0), (183, 0), (170, 4)))
+
+        def step(action):
+            y, raw = next(frames)
+            return frame(y), raw, False, False, {"lives": 5}
+
+        native.step = step
+        signals = NativeSignals(native)
+        env = RewardWrapper(signals, signals, "combo", .99)
+        env.reset()
+        for _ in range(3):
+            self.assertEqual(env.step(0)[1], 0)
+        _, reward, _, _, info = env.step(0)
+        self.assertAlmostEqual(reward, .05 * .99)
+        self.assertEqual(info["paddle_bounces"], 0)
+        _, reward, _, _, info = env.step(0)
+        self.assertEqual(info["paddle_bounces"], 1)
+        self.assertAlmostEqual(reward, 0)  # One bounce offsets the drop from Phi 1 to 0.
+        _, reward, _, _, info = env.step(0)
+        self.assertEqual((reward, info["raw_score"], info["aux_reward"]), (4, 4, 0))
+
     def test_potential_targets_catch_band_and_reflects_wall(self):
         history = [(t,140.5+2*t,131.5+t) for t in range(5)]
         self.assertEqual(landing_potential(history,(148,134,149,137),(42,189,57,192)),1)

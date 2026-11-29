@@ -1,8 +1,13 @@
-"""Standalone native Breakout signals and three local reward variants."""
+"""Native Breakout signals and reward variants."""
 import math
 import gymnasium as gym
 import ale_py
 import numpy as np
+
+
+REWARD_VARIANTS = ("raw", "small-bounce", "landing", "combo")
+COMBO_BOUNCE_WEIGHT = 0.05
+COMBO_LANDING_WEIGHT = 0.05
 
 
 def locate(frame):
@@ -139,20 +144,23 @@ class NativeSignals(gym.Wrapper):
         return observation, reward, terminated, truncated, info
 
 
-def extra_reward(variant, native_bonus, phi, next_phi, terminal, gamma):
+def extra_reward(variant, native_bonus, phi, next_phi, terminal, gamma, *, paddle_bounces=0):
     if variant == "raw":
         return 0.0
     if variant == "small-bounce":
         return 0.05*native_bonus
+    potential_change = gamma * (0.0 if terminal else next_phi) - phi
     if variant == "landing":
-        return 0.1*(gamma*(0.0 if terminal else next_phi)-phi)
+        return 0.1 * potential_change
+    if variant == "combo":
+        return COMBO_BOUNCE_WEIGHT * paddle_bounces + COMBO_LANDING_WEIGHT * potential_change
     raise ValueError(f"Unknown reward variant: {variant}")
 
 
 class RewardWrapper(gym.Wrapper):
     def __init__(self, env, signals, variant, gamma):
         super().__init__(env)
-        if variant not in ("raw", "small-bounce", "landing"):
+        if variant not in REWARD_VARIANTS:
             raise ValueError("Unknown reward variant")
         if not math.isfinite(gamma) or not 0 <= gamma <= 1:
             raise ValueError("gamma must be finite and between zero and one")
@@ -170,12 +178,13 @@ class RewardWrapper(gym.Wrapper):
         lives = info.get("lives")
         lost = self.lives is not None and lives is not None and lives < self.lives
         learning_terminal = bool(terminated or lost)
+        paddle_bounces = self.signals.bounces - bounces
         aux = extra_reward(self.variant, self.signals.total_bonus-bonus, phi,
-                           self.signals.phi, learning_terminal, self.gamma)
+                           self.signals.phi, learning_terminal, self.gamma, paddle_bounces=paddle_bounces)
         self.raw_score += float(raw)
         self.lives = lives
         info = dict(info, raw_reward=float(raw), aux_reward=float(aux), raw_score=self.raw_score,
-                    learning_terminal=learning_terminal, paddle_bounces=self.signals.bounces-bounces)
+                    learning_terminal=learning_terminal, paddle_bounces=paddle_bounces)
         return observation, float(raw)+aux, terminated, truncated, info
 
 

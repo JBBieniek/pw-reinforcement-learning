@@ -16,10 +16,10 @@ import torch
 from torch import nn
 if __package__:
     from .model import Network, configure
-    from .rewards import make_env
+    from .rewards import REWARD_VARIANTS, make_env
 else:
     from model import Network, configure
-    from rewards import make_env
+    from rewards import REWARD_VARIANTS, make_env
 
 
 @torch.no_grad()
@@ -67,7 +67,7 @@ def main(argv=None):
     parser.add_argument("--start", type=Path, help="Trusted weights/Adam checkpoint; starts a new game and replay")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--decisions", type=int, default=500_000)
-    parser.add_argument("--reward", choices=["raw", "small-bounce", "landing"], default="raw")
+    parser.add_argument("--reward", choices=REWARD_VARIANTS, default="raw")
     parser.add_argument("--algorithm", choices=["dqn", "double-dqn"], default=None)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=None)
