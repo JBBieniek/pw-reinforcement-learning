@@ -1,5 +1,18 @@
 # Breakout: DQN i Double DQN
 
+## Demo Snapshot 4 Full
+
+Po instalacji zależności z `requirements.txt` uruchom demo z katalogu repozytorium.
+
+```powershell
+.\.venv\Scripts\python.exe .\S4\demo.py --mode 0 --difficulty 0
+```
+
+Agent rozgrywa jedną partię na CPU. Klawisz Q lub Esc kończy pokaz.
+[Wagi, wybór trybu i instrukcja treningu](S4/README.md)
+
+## Wcześniejsze eksperymenty
+
 Cztery pliki w `experiments/ConceptCheck`: `model.py` — CNN, `train.py` — uczenie,
 `rewards.py` — środowisko i nagrody, `evaluate.py` — ocena. Testy są w jednym pliku.
 
