@@ -29,8 +29,9 @@ def auxiliary_branch(dim):
 
 
 class Network(nn.Module):
-    def __init__(self, *, brick_map=False, extra_physics=False):
+    def __init__(self, *, brick_map=False, extra_physics=False, dueling=False):
         super().__init__()
+        self.dueling = bool(dueling)
         self.conv = nn.Sequential(
             nn.Conv2d(6, 48, 8, stride=4), nn.LeakyReLU(0.01),
             nn.Conv2d(48, 96, 4, stride=2), nn.LeakyReLU(0.01),
@@ -47,6 +48,11 @@ class Network(nn.Module):
         nn.init.zeros_(self.motion[-1].weight)
         self.physics = auxiliary_branch(PHYSICS_DIM) if extra_physics else None
         self.bricks = auxiliary_branch(BRICK_DIM) if brick_map else None
+        if self.dueling:
+            with torch.random.fork_rng(devices=[]):
+                self.value = nn.Linear(512, 1)
+        else:
+            self.value = None
         self.feature_dim = MOTION_DIM + PHYSICS_DIM * extra_physics + BRICK_DIM * brick_map
 
     def forward(self, images, motion=None):
@@ -59,4 +65,9 @@ class Network(nn.Module):
             hidden = hidden + self.physics(motion[:, MOTION_DIM:MOTION_DIM + PHYSICS_DIM])
         if self.bricks is not None:
             hidden = hidden + self.bricks(motion[:, -BRICK_DIM:])
-        return self.fc[2](self.fc[1](hidden))
+        activated = self.fc[1](hidden)
+        out = self.fc[2](activated)
+        if self.value is not None:
+            val = self.value(activated)
+            return val + (out - out.mean(dim=1, keepdim=True))
+        return out

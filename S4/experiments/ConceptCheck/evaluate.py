@@ -84,7 +84,8 @@ def evaluate(model_path, output, episodes=100, seed=1847319063, device="cuda", m
     saved = torch.load(model_path, map_location="cpu", weights_only=False)
     cfg = saved.get("config", {})
     features = {key: cfg.get(key, False) for key in ("brick_map", "extra_physics")}
-    model = Network(**features).to(device)
+    dueling = bool(cfg.get("dueling", "value.weight" in saved.get("policy_net", {})))
+    model = Network(**features, dueling=dueling).to(device)
     model.load_state_dict(saved["policy_net"])
     model.eval()
     settings = dict(mode=cfg.get("mode", 0), difficulty=cfg.get("difficulty", 0),

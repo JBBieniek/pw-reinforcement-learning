@@ -1,7 +1,7 @@
-"""Training resets from playable states. ALE keeps drawing fresh sticky actions."""
+"""Training resets from playable states and optional multi-mode/difficulty domain randomization."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import random
 import gymnasium as gym
@@ -22,6 +22,10 @@ VELOCITY_BUCKETS = (
     (3.10, 3.80),
     (3.80, float("inf")),
 )
+
+ALL_BENCHMARK_MODES = (0, 4, 12, 32, 36, 44)
+ALL_DIFFICULTIES = (0, 1)
+INVISIBLE_WALL_MODES = (12, 28, 44)
 
 FULL_WALL_POINTS = 432.0
 MAX_TWO_WALL_POINTS = 864.0
@@ -124,6 +128,8 @@ class EnvSnapshot:
     reward_lives: int | None
     wall_extinction: float
     ball_speed: float
+    game_mode: int = field(default=0, kw_only=True)
+    game_difficulty: int = field(default=0, kw_only=True)
 
 
 class BucketedSnapshotPool:
@@ -182,7 +188,7 @@ def _find_wrapper(env, predicate):
 
 
 class SnapshotEnvWrapper(gym.Wrapper):
-    """Keep normal games, wall/velocity pools and two optional endgame pools."""
+    """Keep normal games, wall/velocity/endgame pools, and optional multi-mode/difficulty sampling."""
 
     def __init__(
         self,
@@ -198,6 +204,7 @@ class SnapshotEnvWrapper(gym.Wrapper):
         capture_cooldown=25,
         wall_buckets=WALL_EXTINCTION_BUCKETS,
         velocity_buckets=VELOCITY_BUCKETS,
+        mode_difficulty_pool=None,
     ):
         super().__init__(env)
         if not all(0 <= p <= 1 for p in (wall_pool_prob, velocity_pool_prob, late_pool_prob, second_pool_prob)):
@@ -217,6 +224,17 @@ class SnapshotEnvWrapper(gym.Wrapper):
         self.late_pool_prob = float(late_pool_prob)
         self.second_pool_prob = float(second_pool_prob)
         self.capture_cooldown = int(capture_cooldown)
+
+        unwrapped = self.env.unwrapped
+        default_mode = int(getattr(unwrapped, "_game_mode", 0))
+        default_diff = int(getattr(unwrapped, "_game_difficulty", 0))
+        if mode_difficulty_pool:
+            self.mode_difficulty_pool = tuple((int(m), int(d)) for m, d in mode_difficulty_pool)
+        else:
+            self.mode_difficulty_pool = ((default_mode, default_diff),)
+        self.current_mode = default_mode
+        self.current_difficulty = default_diff
+        self.mode_episode_counts = {f"{m}:{d}": 0 for m, d in self.mode_difficulty_pool}
 
         self.wall_pool = BucketedSnapshotPool(wall_buckets, bucket_capacity=bucket_capacity)
         self.velocity_pool = BucketedSnapshotPool(velocity_buckets, bucket_capacity=bucket_capacity)
@@ -257,10 +275,32 @@ class SnapshotEnvWrapper(gym.Wrapper):
             self._signals.observe = hooked_observe
             self._signals._snapshot_hooked = True
 
+    def _apply_mode_difficulty(self, mode, difficulty):
+        mode, difficulty = int(mode), int(difficulty)
+        self.current_mode = mode
+        self.current_difficulty = difficulty
+        unwrapped = self.env.unwrapped
+        if hasattr(unwrapped, "_game_mode"):
+            unwrapped._game_mode = mode
+        if hasattr(unwrapped, "_game_difficulty"):
+            unwrapped._game_difficulty = difficulty
+        if hasattr(unwrapped, "set_mode_difficulty"):
+            unwrapped.set_mode_difficulty(mode, difficulty)
+        elif hasattr(unwrapped, "ale"):
+            unwrapped.ale.setMode(mode)
+            unwrapped.ale.setDifficulty(difficulty)
+
+    def _record_mode_episode(self):
+        key = f"{self.current_mode}:{self.current_difficulty}"
+        self.mode_episode_counts[key] = self.mode_episode_counts.get(key, 0) + 1
+
     def _update_metrics(self, raw_score):
-        if self._latest_native_frame is not None:
+        if self.current_mode in INVISIBLE_WALL_MODES:
+            # Avoid corrupting baseline on brief 2-frame brick-hit flashes in invisible-wall modes.
+            self.baseline_brick_pixels = 0
+            self.brick_pixels = 0
+        elif self._latest_native_frame is not None:
             self.brick_pixels = count_brick_pixels(self._latest_native_frame)
-            # Refresh baseline if a second wall spawns with more pixels than baseline.
             if self.brick_pixels > self.baseline_brick_pixels:
                 self.baseline_brick_pixels = self.brick_pixels
         self.wall_extinction = estimate_wall_extinction(
@@ -306,8 +346,10 @@ class SnapshotEnvWrapper(gym.Wrapper):
                 self._signals.phi,
                 self._signals.rally_points,
                 self._signals.active,
-                self._signals.prev_action, self._signals.paddle_dx,
-                self._signals.paddle_x, self._signals.since_point,
+                self._signals.prev_action,
+                self._signals.paddle_dx,
+                self._signals.paddle_x,
+                self._signals.since_point,
             )
 
         preproc_buffers = None
@@ -339,6 +381,8 @@ class SnapshotEnvWrapper(gym.Wrapper):
             reward_lives=reward_lives,
             wall_extinction=self.wall_extinction,
             ball_speed=self.ball_speed,
+            game_mode=self.current_mode,
+            game_difficulty=self.current_difficulty,
         )
 
     def restore_snapshot(self, snapshot, source="snapshot"):
@@ -347,6 +391,7 @@ class SnapshotEnvWrapper(gym.Wrapper):
             self.env.reset()
             self._has_initialized_reset = True
 
+        self._apply_mode_difficulty(snapshot.game_mode, snapshot.game_difficulty)
         self._restore_low_level_state(snapshot.ale_state)
 
         if self._signals is not None and snapshot.signals_state:
@@ -361,8 +406,10 @@ class SnapshotEnvWrapper(gym.Wrapper):
                 self._signals.phi,
                 self._signals.rally_points,
                 self._signals.active,
-                self._signals.prev_action, self._signals.paddle_dx,
-                self._signals.paddle_x, self._signals.since_point,
+                self._signals.prev_action,
+                self._signals.paddle_dx,
+                self._signals.paddle_x,
+                self._signals.since_point,
             ) = snapshot.signals_state
             self._signals.history = list(history)
 
@@ -391,6 +438,7 @@ class SnapshotEnvWrapper(gym.Wrapper):
         self.steps_since_velocity_capture = 0
         self.steps_since_special_capture = 0
         self.last_reset_source = source
+        self._record_mode_episode()
 
         info = {
             "lives": snapshot.reward_lives,
@@ -398,20 +446,32 @@ class SnapshotEnvWrapper(gym.Wrapper):
             "wall_extinction": self.wall_extinction,
             "ball_speed": self.ball_speed,
             "reset_source": source,
+            "mode": self.current_mode,
+            "difficulty": self.current_difficulty,
         }
         return np.array(self.last_obs, copy=True), info
 
     def special_stats(self):
-        total = (self.normal_resets + self.wall_pool_resets + self.velocity_pool_resets
-                 + self.late_pool_resets + self.second_pool_resets)
+        total = (
+            self.normal_resets
+            + self.wall_pool_resets
+            + self.velocity_pool_resets
+            + self.late_pool_resets
+            + self.second_pool_resets
+        )
         return {
-            name: dict(size=len(getattr(self, name)), captures=self.captures[name],
-                       resets=count, fallbacks=self.fallbacks[name], reset_rate=count / max(total, 1))
+            name: dict(
+                size=len(getattr(self, name)),
+                captures=self.captures[name],
+                resets=count,
+                fallbacks=self.fallbacks[name],
+                reset_rate=count / max(total, 1),
+            )
             for name, count in (("late_pool", self.late_pool_resets), ("second_pool", self.second_pool_resets))
         }
 
     def reset(self, *, seed=None, options=None, allow_snapshot=False, rng=random):
-        """One draw per reset. An empty pool falls back to a normal game."""
+        """One draw per reset. An empty pool falls back to a normal game (with optional mode sampling)."""
         if allow_snapshot and seed is None and self._has_initialized_reset:
             draw, cutoff = rng.random(), 0.0
             for source, probability in (
@@ -427,17 +487,30 @@ class SnapshotEnvWrapper(gym.Wrapper):
                 if not pool:
                     self.fallbacks[source] += 1
                     break
-                snap = pool.sample(rng) if isinstance(pool, BucketedSnapshotPool) else rng.choice(tuple(pool.values()))
+                snap = (
+                    pool.sample(rng)
+                    if isinstance(pool, BucketedSnapshotPool)
+                    else rng.choice(tuple(pool.values()))
+                )
                 result = self.restore_snapshot(snap, source=source)
                 setattr(self, source + "_resets", getattr(self, source + "_resets") + 1)
                 return result
+
+        if len(self.mode_difficulty_pool) > 1 and (seed is None or self._has_initialized_reset):
+            next_mode, next_diff = rng.choice(self.mode_difficulty_pool)
+            self._apply_mode_difficulty(next_mode, next_diff)
+        elif not self._has_initialized_reset:
+            self._apply_mode_difficulty(self.mode_difficulty_pool[0][0], self.mode_difficulty_pool[0][1])
 
         obs, info = self.env.reset(seed=seed, options=options)
         self._has_initialized_reset = True
         self.normal_resets += 1
         self.last_reset_source = "normal"
         self.last_obs = np.array(obs, copy=True)
-        self.baseline_brick_pixels = count_brick_pixels(self._latest_native_frame)
+        if self.current_mode in INVISIBLE_WALL_MODES:
+            self.baseline_brick_pixels = 0
+        else:
+            self.baseline_brick_pixels = count_brick_pixels(self._latest_native_frame)
         self.brick_pixels = self.baseline_brick_pixels
         self.wall_extinction = 0.0
         self.ball_speed = 0.0
@@ -445,16 +518,20 @@ class SnapshotEnvWrapper(gym.Wrapper):
         self.steps_since_wall_capture = 0
         self.steps_since_velocity_capture = 0
         self.steps_since_special_capture = 0
+        self._record_mode_episode()
         info = dict(
             info,
             wall_extinction=0.0,
             ball_speed=0.0,
             reset_source="normal",
+            mode=self.current_mode,
+            difficulty=self.current_difficulty,
         )
         return obs, info
 
     def _special_candidate(self, score, lives, history):
-        # A first wall with eight remaining bricks is missing at most 8 * 7 points.
+        if self.current_mode in INVISIBLE_WALL_MODES:
+            return None
         if self.steps_since_special_capture < self.capture_cooldown or self._latest_native_frame is None:
             return None
         if self.second_pool_prob and FULL_WALL_POINTS <= score < MAX_TWO_WALL_POINTS:
@@ -464,17 +541,25 @@ class SnapshotEnvWrapper(gym.Wrapper):
         else:
             return None
         if name == self.last_reset_source:
-            return None  # Do not keep replenishing the pool with its own continuations.
+            return None
         grid = brick_grid(self._latest_native_frame)
         if not grid.any() or (name == "late_pool" and grid.sum() > 8):
             return None
-        # Bound near-duplicates on the same board by incoming ball direction and lives.
         (_, x0, y0), (_, x, y) = history[-2:]
-        key = (np.packbits(grid.astype(bool)).tobytes(), lives, x > x0, y > y0)
+        key = (
+            self.current_mode,
+            self.current_difficulty,
+            np.packbits(grid.astype(bool)).tobytes(),
+            lives,
+            x > x0,
+            y > y0,
+        )
         return (name, key) if key not in getattr(self, name) else None
 
     def _maybe_capture_snapshots(self, terminated, truncated, info):
-        if not (self.enable_wall_pool or self.enable_velocity_pool or self.late_pool_prob or self.second_pool_prob):
+        if not (
+            self.enable_wall_pool or self.enable_velocity_pool or self.late_pool_prob or self.second_pool_prob
+        ):
             return
         if info.get("learning_terminal", False) or info.get("raw_score", 0) >= MAX_TWO_WALL_POINTS:
             return
@@ -530,5 +615,7 @@ class SnapshotEnvWrapper(gym.Wrapper):
             wall_extinction=self.wall_extinction,
             ball_speed=self.ball_speed,
             reset_source=self.last_reset_source,
+            mode=self.current_mode,
+            difficulty=self.current_difficulty,
         )
         return obs, reward, terminated, truncated, info

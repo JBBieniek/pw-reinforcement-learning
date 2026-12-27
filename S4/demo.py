@@ -75,9 +75,14 @@ def play(args):
     version = args.snapshot
     filename = "full.pt" if version == 4 else f"s{version}.pt"
     path = args.model or Path(__file__).resolve().parent / "weights" / filename
-    saved = torch.load(path, map_location="cpu", weights_only=True)
-    features = dict(brick_map=version == 4, extra_physics=version == 4)
-    model = ImagePolicy(version) if version <= 2 else Network(**features)
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    cfg = saved.get("config", {})
+    features = dict(
+        brick_map=cfg.get("brick_map", version == 4),
+        extra_physics=cfg.get("extra_physics", version == 4),
+    )
+    dueling = bool(cfg.get("dueling", "value.weight" in saved.get("policy_net", {})))
+    model = ImagePolicy(version) if (version <= 2 and not args.model) else Network(**features, dueling=dueling)
     model.load_state_dict(saved["policy_net"])
     model.eval()
     env = make_env("raw", mode=args.mode, difficulty=args.difficulty, frame_skip=4, sticky=.25, gamma=.995)

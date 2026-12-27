@@ -43,3 +43,28 @@ Przykładowe rozpoczęcie treningu Full od zera na GPU. Wymaga PyTorch z obsług
 ```
 
 Każdy dołączony plik zawiera wagi sieci głównej, konfigurację i numer kroku. Dla S4 opcja `--start S4\weights\full.pt` rozpoczyna dalszą naukę z nowym optymalizatorem i pustym buforem. Liczba przekazana do `--decisions` określa dodatkowy budżet. Lokalny pełny zapis treningowy `model.pt` zachowuje również sieć docelową, stan optymalizatora i generatory losowe. Bufor doświadczeń i pule stanów gry zapełniają się ponownie.
+
+## Step A — Pure-RL Upgrade (Dueling + N-step + Munchausen DDQN + PER + 12-Mode RL)
+
+Jednoflagowy preset `--preset step-a` włącza komplet usprawnień czysto RL (z bezstratnym warm-startem głowy Dueling `V(s) + A(s, a)` bezpośrednio z `s3.pt` lub `full.pt`):
+- **Dueling head** (`--dueling`), **3-step returns** (`--n-step 3`), **Munchausen DDQN** (`--munchausen`), **SumTree PER** (`--per`),
+- **Multi-Mode & Multi-Difficulty RL** (`--multi-mode` po wszystkich 6 trybach `0, 4, 12, 32, 36, 44` i trudnościach `0, 1`),
+- Obniżone szumy eksploracji (`epsilon: 0.05 -> 0.01`), wygaszanie heurystycznego shapingu do czystych punktów gry (`--aux-anneal-steps 1500000`) oraz miękka aktualizacja sieci docelowej Polyaka (`--target-tau 0.002`).
+
+```powershell
+# Fine-tuning Step A z wag Snapshot 3 (lub S4\weights\full.pt) na GPU:
+.\.venv\Scripts\python.exe S4\experiments\SnapshotDDQN\train.py `
+  --start S4\weights\s3.pt `
+  --preset step-a `
+  --output outputs\step-a-from-s3 `
+  --decisions 4000000 `
+  --eval-every 500000 `
+  --device cuda
+
+# Ewaluacja na wszystkich 12 kombinacjach trybów (0, 4, 12, 32, 36, 44) x trudności (0, 1):
+.\.venv\Scripts\python.exe S4\experiments\SnapshotDDQN\evaluate_modes.py `
+  --model outputs\step-a-from-s3\model.pt `
+  --output outputs\step-a-from-s3\eval-12modes.json `
+  --episodes 10 `
+  --device cuda
+```
